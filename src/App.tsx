@@ -1,561 +1,359 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState } from 'react';
 
 /* ------------------------------------------------------------------ */
-/*  kDPRA Sub-Category Service — interactive prototype                 */
-/*  1A/1B potency calls for already-classified skin sensitisers       */
+/* Domain constants                                                    */
 /* ------------------------------------------------------------------ */
 
-/* ------------------------- domain constants ------------------------ */
+const THRESHOLD = -2.99; // log kmax decision boundary, OECD TG 442C (2023) kDPRA prediction model
+const SCALE_MIN = -5;
+const SCALE_MAX = -0.5;
+const BASE_PRICE = 1150; // indicative list price per substance, EUR
 
-const THRESHOLD = -2.99; // OECD TG 442C kDPRA decision boundary (log kmax)
-type Call = "1A" | "1B";
+type Call = '1A' | '1B';
 
-const callOf = (logKmax: number): Call => (logKmax >= THRESHOLD ? "1A" : "1B");
-const sclOf = (c: Call) => (c === "1A" ? "≥ 0.1%" : "≥ 1.0%");
+interface Preset {
+  item: string;
+  sector: string;
+  logKmax: number;
+}
 
-const eur = new Intl.NumberFormat("en-IE", {
-  style: "currency",
-  currency: "EUR",
-  maximumFractionDigits: 0,
-});
-
-const DEMO_SUBSTANCES = [
-  { name: "Benzisothiazolin-3-one", hint: "Preservative biocide", logKmax: -0.86 },
-  { name: "Dithiocarbamate accelerator", hint: "Crop protection", logKmax: -1.22 },
-  { name: "Allyl cyclohexylpropionate", hint: "Fragrance ingredient", logKmax: -1.74 },
-  { name: "Phthalic anhydride", hint: "Industrial intermediate", logKmax: -2.31 },
-  { name: "Fragrance aldehyde FCA-112", hint: "Near the boundary", logKmax: -2.88 },
-  { name: "Farnesol", hint: "Fragrance ingredient", logKmax: -3.18 },
-  { name: "Chlorotriazine intermediate", hint: "Crop protection", logKmax: -3.62 },
+const PRESETS: Preset[] = [
+  { item: 'Allyl cyclohexylpropionate', sector: 'Fragrance ingredient', logKmax: -1.92 },
+  { item: 'Hexyl cinnamal', sector: 'Fragrance ingredient', logKmax: -3.41 },
+  { item: 'Trifloxystrobin metabolite T-2', sector: 'Crop protection', logKmax: -3.12 },
+  { item: 'Benzisothiazolinone derivative', sector: 'Specialty chemicals', logKmax: -1.24 },
+  { item: 'Epoxidised ester intermediate', sector: 'Industrial chemistry', logKmax: -2.05 },
 ];
 
-const SEGMENTS = ["Fragrance & Flavour", "Crop Protection", "Industrial & Specialty"];
+interface Study {
+  id: string;
+  item: string;
+  sector: string;
+  logKmax: number;
+  call: Call;
+  days: number;
+  tier: string;
+}
 
-type ResultRow = { name: string; cas: string; segment: string; logKmax: number; ci: number };
-
-const RESULTS: ResultRow[] = [
-  { name: "Benzisothiazolin-3-one (BIT)", cas: "CAS 2634-33-5", segment: "Industrial & Specialty", logKmax: -0.86, ci: 0.07 },
-  { name: "Dithiocarbamate accelerator DX-42", cas: "Project code DX-42", segment: "Crop Protection", logKmax: -1.22, ci: 0.08 },
-  { name: "Allyl cyclohexylpropionate", cas: "CAS 2705-89-1", segment: "Fragrance & Flavour", logKmax: -1.74, ci: 0.09 },
-  { name: "Phthalic anhydride", cas: "CAS 85-44-9", segment: "Industrial & Specialty", logKmax: -2.31, ci: 0.12 },
-  { name: "Fragrance aldehyde FCA-112", cas: "Project code FCA-112", segment: "Fragrance & Flavour", logKmax: -2.88, ci: 0.18 },
-  { name: "Farnesol", cas: "CAS 4602-84-0", segment: "Fragrance & Flavour", logKmax: -3.18, ci: 0.14 },
-  { name: "Chlorotriazine intermediate CP-2174", cas: "Project code CP-2174", segment: "Crop Protection", logKmax: -3.62, ci: 0.21 },
-  { name: "Epoxidised oil impurity ELO-7", cas: "Project code ELO-7", segment: "Industrial & Specialty", logKmax: -4.12, ci: 0.33 },
+const STUDIES: Study[] = [
+  { id: 'KD-2417', item: 'Allyl cyclohexylpropionate', sector: 'Fragrance', logKmax: -1.92, call: '1A', days: 15, tier: 'Standard' },
+  { id: 'KD-2418', item: 'Hexyl cinnamal', sector: 'Fragrance', logKmax: -3.41, call: '1B', days: 15, tier: 'Standard' },
+  { id: 'KD-2421', item: 'Trifloxystrobin metabolite T-2', sector: 'Crop protection', logKmax: -3.12, call: '1B', days: 12, tier: 'Standard' },
+  { id: 'KD-2422', item: 'Benzisothiazolinone derivative', sector: 'Specialty chemicals', logKmax: -1.24, call: '1A', days: 7, tier: 'Expedited' },
+  { id: 'KD-2426', item: 'Reactive dye impurity R-16/2', sector: 'Dyes & pigments', logKmax: -3.87, call: '1B', days: 15, tier: 'Standard' },
+  { id: 'KD-2429', item: 'Epoxidised ester intermediate', sector: 'Industrial chemistry', logKmax: -2.05, call: '1A', days: 4, tier: 'Priority' },
 ];
 
-/* ----------------------------- styles ------------------------------ */
+const TIERS = [
+  { id: 'standard', label: 'Standard', detail: '15 working days', mult: 1 },
+  { id: 'expedited', label: 'Expedited', detail: '7 working days', mult: 1.6 },
+  { id: 'priority', label: 'Priority', detail: '4 working days', mult: 2.4 },
+];
 
-const css = `
-:root{
-  --ink:#0b2b26; --ink-soft:#3f5b57; --paper:#f4f7f6; --card:#ffffff; --line:#dfe8e5;
-  --primary:#0e7569; --primary-deep:#0a4f47; --primary-soft:#ddf0ec;
-  --accent:#f5a524; --accent-ink:#241703;
-  --cat1a:#9e1b1b; --cat1a-soft:#fde8e6; --cat1b:#0a5a50; --cat1b-soft:#ddf0ec;
-  --radius:16px;
-  --shadow:0 1px 2px rgba(11,43,38,.06), 0 10px 28px rgba(11,43,38,.08);
+const ADDONS = [
+  { id: 'memo', label: 'Regulatory sub-category memo (CLP-ready)', price: 450 },
+  { id: 'iuclid', label: 'IUCLID 6 dossier insert', price: 300 },
+  { id: 'readacross', label: 'Read-across assessment for structural analogues', price: 800 },
+];
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+const kmaxOf = (logK: number) => Math.pow(10, logK);
+const callOf = (logK: number): Call => (logK >= THRESHOLD ? '1A' : '1B');
+const sclOf = (call: Call) => (call === '1A' ? '0.1%' : '1.0%');
+const fmtLog = (v: number) => `${v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}`;
+
+function fmtSci(v: number) {
+  const exp = Math.floor(Math.log10(v));
+  const mant = v / Math.pow(10, exp);
+  return { mant: mant.toFixed(2), exp };
 }
-*{box-sizing:border-box}
-html{scroll-behavior:smooth;scroll-padding-top:88px}
-body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--paper);color:var(--ink);font-size:16px;line-height:1.6;-webkit-font-smoothing:antialiased}
-.wrap{max-width:1120px;margin:0 auto;padding:0 20px}
-section{padding:64px 0}
-h1,h2,h3{line-height:1.2;margin:0}
-p{margin:0}
-button{font-family:inherit}
-.eyebrow{font-size:13px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--primary);margin:0 0 10px}
-h2{font-size:clamp(24px,3.4vw,32px);letter-spacing:-.01em}
-.section-head{max-width:660px;margin-bottom:36px}
-.section-lead{margin-top:12px;color:var(--ink-soft);font-size:17px}
 
-/* header */
-.site-header{position:sticky;top:0;z-index:50;background:rgba(255,255,255,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
-.header-inner{display:flex;align-items:center;gap:24px;min-height:68px}
-.brand{display:flex;align-items:center;gap:12px;text-decoration:none;color:var(--ink);min-width:0}
-.brand-text{display:flex;flex-direction:column;min-width:0}
-.brand-name{font-weight:700;font-size:16px;letter-spacing:-.01em;white-space:nowrap}
-.brand-tag{font-size:12.5px;color:var(--ink-soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.site-nav{display:flex;gap:22px;margin-left:auto}
-.site-nav a{color:var(--ink-soft);text-decoration:none;font-size:15px;font-weight:500}
-.site-nav a:hover{color:var(--primary)}
-
-/* buttons */
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border-radius:12px;font-weight:600;font-size:16px;padding:13px 22px;text-decoration:none;border:1.5px solid transparent;cursor:pointer;transition:transform .12s ease,background .12s ease,border-color .12s ease}
-.btn:active{transform:translateY(1px)}
-.btn-accent{background:var(--accent);color:var(--accent-ink);border-color:#c07f0f}
-.btn-accent:hover{background:#ffb946}
-.btn-primary{background:var(--primary);color:#fff;border-color:var(--primary-deep)}
-.btn-primary:hover{background:#0c655b}
-.btn-ghost{background:transparent;color:#eafaf7;border-color:#3c6f68}
-.btn-ghost:hover{border-color:#7fd4c6;color:#fff}
-.btn-sm{padding:9px 16px;font-size:15px;border-radius:10px}
-
-/* hero */
-.hero{background:radial-gradient(1100px 520px at 85% -10%, #123f38 0%, #0b2b26 55%);color:#eafaf7;padding:72px 0 80px}
-.hero-grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:48px;align-items:center}
-h1{font-size:clamp(30px,4.6vw,46px);letter-spacing:-.02em;color:#fff}
-.hero-lead{margin-top:18px;font-size:17.5px;color:#c8e2dc;max-width:560px}
-.hero-actions{display:flex;flex-wrap:wrap;gap:14px;margin-top:30px}
-.hero-trust{list-style:none;display:flex;flex-wrap:wrap;gap:10px 22px;padding:0;margin:30px 0 0}
-.hero-trust li{display:flex;align-items:center;gap:8px;font-size:14.5px;color:#a9cfc9}
-.hero-card{background:#fff;color:var(--ink);border-radius:18px;padding:22px;box-shadow:0 24px 60px rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.6)}
-.hc-top{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
-.hc-kicker{font-size:12.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-soft)}
-.hc-status{font-size:12.5px;font-weight:600;color:#0a5a50;background:var(--primary-soft);padding:3px 10px;border-radius:999px}
-.hc-sub{margin-top:12px;font-size:19px;font-weight:700}
-.hc-cas{font-size:13.5px;color:var(--ink-soft);margin-top:2px}
-.hc-main{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;margin:16px 0 6px}
-.hc-metric{font-size:13px;color:var(--ink-soft);font-weight:600}
-.hc-value{font-size:30px;font-weight:750;letter-spacing:-.02em}
-.hc-value span{font-size:15px;color:var(--ink-soft);font-weight:500}
-.hc-ghs{display:flex;gap:14px;align-items:center;margin-top:14px;padding-top:14px;border-top:1px dashed var(--line);font-size:14.5px;color:var(--ink-soft)}
-.hc-ghs strong{color:var(--ink)}
-.hc-scl{margin-top:14px;font-size:14.5px;color:var(--ink-soft);background:var(--paper);border-radius:12px;padding:10px 12px}
-.hc-scl strong{color:var(--ink)}
-
-/* badges & cards */
-.badge{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:700;padding:6px 12px;border-radius:999px;white-space:nowrap}
-.badge-1a{background:var(--cat1a-soft);color:var(--cat1a)}
-.badge-1b{background:var(--cat1b-soft);color:var(--cat1b)}
-.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow)}
-.grid-3{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:20px}
-.why-card{padding:24px}
-.why-card h3{font-size:18px;margin-bottom:10px;display:flex;align-items:center;gap:11px}
-.why-card p{color:var(--ink-soft);font-size:15.5px}
-.icon-tile{width:38px;height:38px;border-radius:11px;background:var(--primary-soft);color:var(--primary-deep);display:inline-flex;align-items:center;justify-content:center;flex:none}
-
-/* process */
-.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px}
-.step{padding:20px;border-radius:14px;background:var(--card);border:1px solid var(--line)}
-.step-num{width:30px;height:30px;border-radius:999px;background:var(--primary);color:#fff;font-weight:700;font-size:14.5px;display:flex;align-items:center;justify-content:center;margin-bottom:12px}
-.step h3{font-size:16.5px;margin-bottom:6px}
-.step p{font-size:14.5px;color:var(--ink-soft)}
-.step-when{font-size:12.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--primary);margin-top:12px}
-
-/* simulator */
-.sim{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:24px;align-items:start}
-.sim-controls{padding:24px}
-.chips{display:flex;flex-wrap:wrap;gap:8px}
-.chip{border:1.5px solid var(--line);background:#fff;border-radius:999px;padding:8px 14px;font-size:13.5px;font-weight:600;color:var(--ink-soft);cursor:pointer;transition:.12s}
-.chip:hover{border-color:var(--primary);color:var(--primary-deep)}
-.chip[aria-pressed="true"]{background:var(--primary);border-color:var(--primary-deep);color:#fff}
-.slider-block{margin-top:24px}
-.slider-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
-.slider-head label{font-size:15px;font-weight:700}
-.slider-val{font-size:22px;font-weight:750;font-variant-numeric:tabular-nums}
-input[type=range]{width:100%;accent-color:var(--primary);height:34px;margin:8px 0 2px}
-.slider-ends{display:flex;justify-content:space-between;font-size:13px;color:var(--ink-soft)}
-.sim-note{margin-top:20px;font-size:14px;color:var(--ink-soft);background:var(--paper);border-radius:12px;padding:12px 14px}
-.sim-result{padding:24px}
-.sr-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}
-.sr-sub{font-size:18px;font-weight:700}
-.sr-hint{font-size:13.5px;color:var(--ink-soft);margin-top:2px}
-.sr-call{display:flex;gap:16px;align-items:center;margin-top:18px;padding:16px;border-radius:14px;border:1.5px solid}
-.sr-call-1a{background:var(--cat1a-soft);border-color:#f3c7c3}
-.sr-call-1b{background:var(--cat1b-soft);border-color:#bfe3dc}
-.sr-call-title{font-size:12.5px;font-weight:700;text-transform:uppercase;letter-spacing:.08em}
-.sr-call-big{font-size:27px;font-weight:800;letter-spacing:-.01em;line-height:1.15}
-.sr-call-desc{font-size:14.5px;margin-top:2px}
-.sr-report{margin-top:14px;font-size:14.5px;color:var(--ink-soft)}
-.sr-report strong{color:var(--ink)}
-.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:18px}
-.fact{background:var(--paper);border-radius:12px;padding:12px 14px;margin:0}
-.fact dt{font-size:12.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-soft)}
-.fact dd{margin:4px 0 0;font-size:16.5px;font-weight:650;font-variant-numeric:tabular-nums}
-.margin-note{margin-top:16px;display:flex;gap:10px;align-items:flex-start;font-size:14.5px;border-radius:12px;padding:12px 14px}
-.margin-ok{background:var(--primary-soft);color:var(--primary-deep)}
-.margin-warn{background:#fdf1dc;color:#7a4a08}
-.chart-wrap{margin-top:18px}
-.legend{display:flex;flex-wrap:wrap;gap:16px;font-size:13.5px;color:var(--ink-soft);margin-top:8px}
-.legend span{display:inline-flex;align-items:center;gap:7px}
-.swatch{width:18px;height:4px;border-radius:2px;display:inline-block}
-
-/* results table */
-.filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
-.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:var(--radius);background:#fff;box-shadow:var(--shadow)}
-table{border-collapse:collapse;width:100%;min-width:780px;font-size:15px}
-th,td{text-align:left;padding:13px 16px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:12.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-soft);background:#f8fbfa;white-space:nowrap}
-tbody tr:last-child td{border-bottom:none}
-td{font-variant-numeric:tabular-nums}
-.sub-name{font-weight:650}
-.sub-cas{display:block;font-size:13px;color:var(--ink-soft);font-weight:400;margin-top:2px}
-.ci{color:var(--ink-soft);font-size:13px}
-.flag{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:600;color:#7a4a08;background:#fdf1dc;padding:3px 9px;border-radius:999px;margin-top:6px}
-.table-note{margin-top:14px;font-size:13.5px;color:var(--ink-soft)}
-
-/* quote */
-.quote{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:24px;align-items:start}
-.quote-config{padding:24px}
-.q-label{font-size:15px;font-weight:700;margin-bottom:10px;display:block}
-.qblock{margin-bottom:26px}
-.qblock:last-child{margin-bottom:0}
-.stepper{display:flex;align-items:center;gap:14px}
-.stepper button{width:42px;height:42px;border-radius:12px;border:1.5px solid var(--line);background:#fff;font-size:22px;font-weight:700;color:var(--primary-deep);cursor:pointer;display:flex;align-items:center;justify-content:center}
-.stepper button:hover{border-color:var(--primary)}
-.stepper button:disabled{opacity:.4;cursor:not-allowed}
-.stepper-val{font-size:26px;font-weight:750;min-width:40px;text-align:center;font-variant-numeric:tabular-nums}
-.stepper-hint{font-size:14px;color:var(--ink-soft)}
-.ta-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
-.ta-opt{border:1.5px solid var(--line);border-radius:12px;background:#fff;padding:12px;text-align:left;cursor:pointer}
-.ta-opt[aria-pressed="true"]{border-color:var(--primary);background:var(--primary-soft)}
-.ta-opt strong{display:block;font-size:15px;color:var(--ink)}
-.ta-opt span{font-size:13px;color:var(--ink-soft);display:block}
-.ta-opt em{font-style:normal;font-size:12.5px;font-weight:700;color:var(--primary-deep)}
-.addon{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-bottom:1px dashed var(--line)}
-.addon:last-child{border-bottom:none}
-.addon input{width:17px;height:17px;margin-top:3px;accent-color:var(--primary)}
-.addon label{font-size:15px;color:var(--ink)}
-.addon-sub{display:block;font-size:12.5px;color:var(--ink-soft)}
-.addon-price{margin-left:auto;font-size:14px;color:var(--ink-soft);white-space:nowrap;font-variant-numeric:tabular-nums}
-.quote-summary{padding:24px;position:sticky;top:92px}
-.qs-title{font-size:18px;font-weight:750}
-.qs-line{display:flex;justify-content:space-between;gap:12px;font-size:15px;padding:6px 0;color:var(--ink-soft)}
-.qs-line strong{color:var(--ink)}
-.qs-total{display:flex;justify-content:space-between;align-items:baseline;border-top:2px solid var(--ink);margin-top:12px;padding-top:14px}
-.qs-total .amt{font-size:30px;font-weight:800;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
-.qs-note{font-size:13px;color:var(--ink-soft);margin-top:10px}
-.qs-cta{margin-top:16px;width:100%}
-.qs-days{display:inline-flex;align-items:center;gap:8px;margin-top:14px;font-size:14.5px;color:var(--primary-deep);background:var(--primary-soft);border-radius:10px;padding:8px 12px}
-.qs-inc{list-style:none;padding:0;margin:16px 0 0}
-.qs-inc li{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ink-soft);padding:3px 0}
-
-/* faq */
-.faq{max-width:780px}
-.faq-item{border:1px solid var(--line);border-radius:14px;background:#fff;margin-bottom:10px;overflow:hidden}
-.faq-q{width:100%;display:flex;justify-content:space-between;align-items:center;gap:14px;padding:16px 18px;background:none;border:none;font-size:16.5px;font-weight:650;color:var(--ink);cursor:pointer;text-align:left}
-.faq-q:hover{color:var(--primary-deep)}
-.faq-a{padding:0 18px 18px;color:var(--ink-soft);font-size:15.5px}
-.chev{transition:transform .18s ease;flex:none}
-.faq-q[aria-expanded="true"] .chev{transform:rotate(180deg)}
-
-/* contact */
-.contact-card{background:var(--ink);color:#eafaf7;border-radius:20px;padding:clamp(24px,4vw,48px);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:40px}
-.contact-card h2{color:#fff}
-.contact-card .eyebrow{color:#7fd4c6}
-.contact-lead{margin-top:14px;color:#c8e2dc;font-size:16.5px}
-.contact-meta{margin-top:22px;font-size:14.5px;color:#a9cfc9;display:flex;flex-wrap:wrap;gap:8px 20px}
-.contact-meta span{display:inline-flex;align-items:center;gap:7px}
-.form-grid{display:grid;gap:14px}
-.field label{display:block;font-size:14px;font-weight:600;margin-bottom:6px;color:#dcefeb}
-.field input,.field select,.field textarea{width:100%;background:#fff;color:var(--ink);border:1.5px solid transparent;border-radius:11px;padding:11px 13px;font-size:15.5px;font-family:inherit}
-.field textarea{min-height:110px;resize:vertical}
-.field input:focus,.field select:focus,.field textarea:focus{outline:2.5px solid var(--accent);outline-offset:1px}
-.form-error{color:#ffb08a;font-size:14px}
-.form-success{background:#0f3833;border:1px solid #2f5a53;border-radius:14px;padding:22px}
-.form-success h3{color:#fff;font-size:19px;display:flex;align-items:center;gap:10px}
-.form-success p{color:#c8e2dc;margin-top:10px;font-size:15.5px}
-
-/* footer */
-.site-footer{border-top:1px solid var(--line);padding:28px 0;color:var(--ink-soft);font-size:14px}
-.footer-inner{display:flex;flex-wrap:wrap;gap:12px 24px;justify-content:space-between;align-items:center}
-
-@media (max-width:960px){
-  .hero-grid{grid-template-columns:1fr;gap:36px}
-  .sim{grid-template-columns:1fr}
-  .quote{grid-template-columns:1fr}
-  .quote-summary{position:static}
-  .contact-card{grid-template-columns:1fr}
+function fmtHalfLife(k: number) {
+  const t = Math.LN2 / k;
+  return t >= 100 ? `${Math.round(t).toLocaleString('en-US')} h` : `${t.toFixed(1)} h`;
 }
-@media (max-width:760px){
-  .site-nav{display:none}
-}
-@media (max-width:540px){
-  .brand-tag{display:none}
-  .header-inner{gap:14px}
-  section{padding:52px 0}
-  .hero{padding:56px 0 64px}
-}
-@media (max-width:430px){
-  .header-cta{display:none}
-}
-`;
 
-/* ------------------------------ icons ------------------------------ */
+const eur = (n: number) => `€${Math.round(n).toLocaleString('en-US')}`;
 
-function CheckIcon({ color = "#0e7569", size = 16 }: { color?: string; size?: number }) {
+/* ------------------------------------------------------------------ */
+/* Icons & marks (inline SVG only)                                     */
+/* ------------------------------------------------------------------ */
+
+const iconStyle = { width: 20, height: 20, flexShrink: 0 } as const;
+
+function IconCheck() {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <path d="M2.5 8.5l3.5 3.5 7-8" fill="none" stroke={color} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+    <svg viewBox='0 0 24 24' fill='none' style={iconStyle} aria-hidden='true'>
+      <path d='M4 12.5l5 5L20 6.5' stroke='currentColor' strokeWidth='2.4' strokeLinecap='round' strokeLinejoin='round' />
     </svg>
   );
 }
 
-function ArrowDownIcon() {
+function IconClock() {
   return (
-    <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <path d="M8 2v11M3.5 9L8 13.5 12.5 9" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    <svg viewBox='0 0 24 24' fill='none' style={iconStyle} aria-hidden='true'>
+      <circle cx='12' cy='12' r='9' stroke='currentColor' strokeWidth='2' />
+      <path d='M12 7v5l3.5 2' stroke='currentColor' strokeWidth='2' strokeLinecap='round' />
     </svg>
   );
 }
 
-function ChevronIcon() {
+function IconDoc() {
   return (
-    <svg className="chev" width="18" height="18" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <path d="M3 6l5 5 5-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    <svg viewBox='0 0 24 24' fill='none' style={iconStyle} aria-hidden='true'>
+      <path d='M7 3h7l4 4v14H7z' stroke='currentColor' strokeWidth='2' strokeLinejoin='round' />
+      <path d='M14 3v4h4' stroke='currentColor' strokeWidth='2' strokeLinejoin='round' />
+      <path d='M10 12h5M10 16h5' stroke='currentColor' strokeWidth='2' strokeLinecap='round' />
     </svg>
   );
 }
 
-function ClockIcon() {
+function IconShield() {
   return (
-    <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-      <circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" strokeWidth="1.8" />
-      <path d="M10 5.5V10l3 2" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    <svg viewBox='0 0 24 24' fill='none' style={iconStyle} aria-hidden='true'>
+      <path d='M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z' stroke='currentColor' strokeWidth='2' strokeLinejoin='round' />
+      <path d='M9 12l2 2 4-4' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' />
     </svg>
   );
 }
 
-function DocCheckIcon() {
+function GhsPictogram({ size = 64 }: { size?: number }) {
   return (
-    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-      <path d="M5 2h7l3 3v13H5z" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
-      <path d="M7.5 10.5l2 2 3.5-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    <svg width={size} height={size} viewBox='0 0 100 100' role='img' aria-label='GHS07 exclamation-mark pictogram'>
+      <path d='M50 3 L97 50 L50 97 L3 50 Z' fill='#C0272D' stroke='#8E1B20' strokeWidth='2' />
+      <rect x='45.5' y='26' width='9' height='34' rx='4.5' fill='#fff' />
+      <circle cx='50' cy='71' r='5.5' fill='#fff' />
     </svg>
   );
 }
 
-function FlaskIcon() {
+function Logo() {
   return (
-    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-      <path d="M7.5 2h5M8.5 2v6L3.6 17a1.8 1.8 0 0 0 1.6 2.6h9.6A1.8 1.8 0 0 0 16.4 17L11.5 8V2" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M6 14.5h8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    <svg width='38' height='38' viewBox='0 0 40 40' aria-hidden='true'>
+      <rect x='1' y='1' width='38' height='38' rx='10' fill='#0E7C6B' />
+      <path d='M8 12 C 18 12, 20 26, 33 29' stroke='#fff' strokeWidth='2.6' fill='none' strokeLinecap='round' />
+      <circle cx='8' cy='12' r='2.4' fill='#fff' />
+      <circle cx='20.5' cy='19' r='2.4' fill='#fff' />
+      <circle cx='33' cy='29' r='2.4' fill='#fff' />
     </svg>
   );
 }
 
-function PercentIcon() {
+/* ------------------------------------------------------------------ */
+/* Shared pieces                                                       */
+/* ------------------------------------------------------------------ */
+
+function SectionHead({ eyebrow, title, lede }: { eyebrow: string; title: string; lede: string }) {
   return (
-    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-      <line x1="15.5" y1="4.5" x2="4.5" y2="15.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-      <circle cx="6.5" cy="6.5" r="2.4" fill="none" stroke="currentColor" strokeWidth="1.8" />
-      <circle cx="13.5" cy="13.5" r="2.4" fill="none" stroke="currentColor" strokeWidth="1.8" />
-    </svg>
-  );
-}
-
-function LogoMark() {
-  return (
-    <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true" focusable="false">
-      <rect x="1.5" y="1.5" width="37" height="37" rx="11" fill="#0e7569" stroke="#0a4f47" strokeWidth="1" />
-      <path d="M9 29.5C17 29.5 19 12.5 31.5 11" fill="none" stroke="#eafaf7" strokeWidth="3" strokeLinecap="round" />
-      <circle cx="31.5" cy="11" r="3.6" fill="#f5a524" stroke="#0a4f47" strokeWidth="1" />
-    </svg>
-  );
-}
-
-function Ghs07({ size = 54 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 64 64" role="img" aria-label="GHS07 exclamation-mark pictogram">
-      <polygon points="32,3 61,32 32,61 3,32" fill="#ffffff" stroke="#c62a21" strokeWidth="4" />
-      <rect x="29.2" y="15" width="5.6" height="24" rx="2.8" fill="#101010" />
-      <circle cx="32" cy="46.5" r="3.4" fill="#101010" />
-    </svg>
-  );
-}
-
-/* --------------------------- data visuals -------------------------- */
-
-function DecisionAxis({ value }: { value: number }) {
-  const min = -5;
-  const max = -0.5;
-  const W = 420;
-  const H = 92;
-  const pad = 16;
-  const span = W - pad * 2;
-  const x = (v: number) => pad + ((v - min) / (max - min)) * span;
-  const thrX = x(THRESHOLD);
-  const vx = x(Math.min(Math.max(value, min), max));
-  const lx = Math.min(Math.max(vx, 58), W - 58);
-  const barY = 44;
-  const barH = 18;
-  return (
-    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }} role="img"
-      aria-label={`log kmax ${value.toFixed(2)}; the 1A/1B boundary sits at minus 2.99`}>
-      <rect x={pad} y={barY} width={thrX - pad} height={barH} rx="5" fill="#ddf0ec" />
-      <rect x={thrX} y={barY} width={W - pad - thrX} height={barH} rx="5" fill="#fde8e6" />
-      <text x={(pad + thrX) / 2} y={barY + 13} textAnchor="middle" fontSize="12" fontWeight="700" fill="#0a5a50">1B</text>
-      <text x={(thrX + W - pad) / 2} y={barY + 13} textAnchor="middle" fontSize="12" fontWeight="700" fill="#9e1b1b">1A</text>
-      <line x1={thrX} y1={barY - 8} x2={thrX} y2={barY + barH + 8} stroke="#0b2b26" strokeWidth="2" strokeDasharray="4 3" />
-      <text x={thrX} y={barY + barH + 24} textAnchor="middle" fontSize="11.5" fontWeight="600" fill="#0b2b26">boundary −2.99</text>
-      <line x1={vx} y1={16} x2={vx} y2={barY} stroke="#0e7569" strokeWidth="2" />
-      <circle cx={vx} cy={barY + barH / 2} r="7.5" fill="#0e7569" stroke="#fff" strokeWidth="2" />
-      <text x={lx} y={12} textAnchor="middle" fontSize="12.5" fontWeight="800" fill="#0a4f47">log kmax {value.toFixed(2)}</text>
-      <text x={pad} y={barY + barH + 24} textAnchor="start" fontSize="11" fill="#3f5b57">−5.0</text>
-      <text x={W - pad} y={barY + barH + 24} textAnchor="end" fontSize="11" fill="#3f5b57">−0.5</text>
-    </svg>
-  );
-}
-
-function DepletionChart({ logKmax }: { logKmax: number }) {
-  const W = 460;
-  const H = 250;
-  const padL = 46;
-  const padR = 16;
-  const padT = 18;
-  const padB = 40;
-  const tMax = 120;
-  const k = Math.pow(10, logKmax);
-  const kThr = Math.pow(10, THRESHOLD);
-  const dep = (kk: number, t: number) => 100 * (1 - Math.exp(-kk * t));
-  const X = (t: number) => padL + (t / tMax) * (W - padL - padR);
-  const Y = (d: number) => padT + (1 - d / 100) * (H - padT - padB);
-  const pathFor = (kk: number) => {
-    let d = "";
-    for (let i = 0; i <= 60; i++) {
-      const t = (i / 60) * tMax;
-      d += `${i === 0 ? "M" : " L"}${X(t).toFixed(1)} ${Y(dep(kk, t)).toFixed(1)}`;
-    }
-    return d;
-  };
-  const endDep = dep(k, tMax);
-  return (
-    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }} role="img"
-      aria-label={`Cysteine peptide depletion over 120 minutes for log kmax ${logKmax.toFixed(2)}: final depletion ${endDep.toFixed(1)} percent`}>
-      {[0, 25, 50, 75, 100].map((d) => (
-        <g key={d}>
-          <line x1={padL} x2={W - padR} y1={Y(d)} y2={Y(d)} stroke="#e6eeeb" strokeWidth="1" />
-          <text x={padL - 8} y={Y(d) + 4} textAnchor="end" fontSize="11.5" fill="#3f5b57">{d}</text>
-        </g>
-      ))}
-      {[0, 30, 60, 90, 120].map((t) => (
-        <g key={t}>
-          <line x1={X(t)} x2={X(t)} y1={Y(0)} y2={Y(0) + 5} stroke="#9db5b0" strokeWidth="1" />
-          <text x={X(t)} y={Y(0) + 20} textAnchor="middle" fontSize="11.5" fill="#3f5b57">{t}</text>
-        </g>
-      ))}
-      <text x={(padL + W - padR) / 2} y={H - 8} textAnchor="middle" fontSize="12" fill="#3f5b57" fontWeight="600">Incubation time (min)</text>
-      <text transform={`translate(14 ${(padT + H - padB) / 2}) rotate(-90)`} textAnchor="middle" fontSize="12" fill="#3f5b57" fontWeight="600">Peptide depletion (%)</text>
-      <path d={pathFor(kThr)} fill="none" stroke="#8aa39e" strokeWidth="2" strokeDasharray="6 5" />
-      <path d={pathFor(k)} fill="none" stroke="#0e7569" strokeWidth="3" strokeLinecap="round" />
-      <circle cx={X(tMax)} cy={Y(endDep)} r="4.5" fill="#0e7569" stroke="#fff" strokeWidth="1.5" />
-      <text x={X(tMax) - 8} y={Y(endDep) - 10} textAnchor="end" fontSize="12" fontWeight="700" fill="#0a4f47">{endDep.toFixed(1)}%</text>
-    </svg>
-  );
-}
-
-/* ---------------------------- sections ----------------------------- */
-
-function SectionHead({ eyebrow, title, lead }: { eyebrow: string; title: string; lead?: string }) {
-  return (
-    <div className="section-head">
-      <p className="eyebrow">{eyebrow}</p>
-      <h2>{title}</h2>
-      {lead ? <p className="section-lead">{lead}</p> : null}
+    <div style={{ maxWidth: 760, marginBottom: 32 }}>
+      <div className='eyebrow'>{eyebrow}</div>
+      <h2 style={{ fontSize: 'clamp(24px, 3.4vw, 32px)', margin: '10px 0 12px' }}>{title}</h2>
+      <p style={{ fontSize: 16.5, color: '#3B5A54' }}>{lede}</p>
     </div>
   );
 }
 
 function Header() {
   return (
-    <header className="site-header">
-      <div className="wrap header-inner">
-        <a href="#top" className="brand" aria-label="kDPRA Sub-Category Service — back to top">
-          <LogoMark />
-          <span className="brand-text">
-            <span className="brand-name">kDPRA Sub-Category Service</span>
-            <span className="brand-tag">1A/1B potency calls for classified sensitisers</span>
-          </span>
-        </a>
-        <nav className="site-nav" aria-label="Sections">
-          <a href="#service">Service</a>
-          <a href="#tool">Potency caller</a>
-          <a href="#results">Results</a>
-          <a href="#quote">Quote</a>
-          <a href="#faq">FAQ</a>
+    <header
+      style={{
+        position: 'sticky',
+        top: 0,
+        zIndex: 40,
+        background: 'rgba(255,255,255,0.94)',
+        backdropFilter: 'blur(8px)',
+        borderBottom: '1px solid #DCE6E2',
+      }}
+    >
+      <div className='wrap' style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '10px 20px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginRight: 'auto', minWidth: 0 }}>
+          <Logo />
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontWeight: 700, fontSize: 16, color: '#0B2B26', letterSpacing: '-0.01em', whiteSpace: 'nowrap' }}>
+              kDPRA Sub-Category Service
+            </div>
+            <div style={{ fontSize: 12.5, color: '#54706A', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              OECD TG 442C kinetic DPRA · 1A/1B potency calls
+            </div>
+          </div>
+        </div>
+        <nav className='nav-links' style={{ display: 'flex', gap: 18, fontSize: 15 }} aria-label='Main navigation'>
+          <a href='#service'>How it works</a>
+          <a href='#tool'>Potency caller</a>
+          <a href='#results'>Results</a>
+          <a href='#quote'>Quote</a>
         </nav>
-        <a className="btn btn-primary btn-sm header-cta" href="#contact" data-cta="header-book-call">Book a call</a>
+        <a className='btn btn-primary btn-sm' href='#contact'>
+          Talk to a study director
+        </a>
       </div>
     </header>
   );
 }
 
-function Hero() {
+/* ------------------------------------------------------------------ */
+/* Hero                                                                */
+/* ------------------------------------------------------------------ */
+
+function Hero({ onCta }: { onCta: () => void }) {
+  const sample = PRESETS[3];
+  const k = kmaxOf(sample.logKmax);
+  const sci = fmtSci(k);
   return (
-    <section className="hero" id="top">
-      <div className="wrap hero-grid">
-        <div>
-          <p className="eyebrow">OECD TG 442C · kinetic DPRA · GLP</p>
-          <h1>Settle 1A vs 1B without a single animal.</h1>
-          <p className="hero-lead">
-            You already know it is a skin sensitiser. Our kDPRA sub-category service turns that
-            Category 1 call into a defensible 1A or 1B potency call in 15 working days — GLP data,
-            IUCLID-ready, fixed price per substance.
-          </p>
-          <div className="hero-actions">
-            <a className="btn btn-accent" href="#contact" data-cta="hero-book-call">Book a 20-min scoping call</a>
-            <a className="btn btn-ghost" href="#tool">Try the potency caller <ArrowDownIcon /></a>
+    <section style={{ background: 'linear-gradient(180deg, #E9F1EE 0%, #F4F7F6 100%)', borderBottom: '1px solid #E1EAE6' }}>
+      <div className='wrap' style={{ padding: '64px 20px' }}>
+        <div className='hero-grid'>
+          <div>
+            <span className='eyebrow'>In chemico · OECD TG 442C (2023) · No animals</span>
+            <h1 style={{ fontSize: 'clamp(30px, 5vw, 46px)', margin: '18px 0 16px' }}>
+              The Cat 1 call is done. The 1A vs 1B question isn’t.
+            </h1>
+            <p style={{ fontSize: 18, maxWidth: 560, color: '#2A4742' }}>
+              We run the kinetic DPRA that turns an already-classified skin sensitiser into a defensible 1A or 1B
+              sub-category — the single number that sets your CLP concentration limits and your customers’ mixture
+              labels.
+            </p>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginTop: 26 }}>
+              <button className='btn btn-primary' data-cta onClick={onCta}>
+                Book a 20-minute scoping call
+              </button>
+              <a className='btn btn-ghost' href='#tool'>
+                Try the potency caller
+              </a>
+            </div>
+            <ul
+              style={{
+                listStyle: 'none',
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: '8px 22px',
+                margin: '26px 0 0',
+                padding: 0,
+                color: '#3B5A54',
+                fontSize: 15,
+              }}
+            >
+              {['GLP study conduct', 'Standard 15-working-day turnaround', 'Packaged for CLP, UN GHS & PPP dossiers'].map((t) => (
+                <li key={t} style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                  <span style={{ color: '#0E7C6B', display: 'inline-flex' }}>
+                    <IconCheck />
+                  </span>
+                  {t}
+                </li>
+              ))}
+            </ul>
           </div>
-          <ul className="hero-trust">
-            <li><CheckIcon color="#8fe3d3" /> Animal-free, in chemico</li>
-            <li><CheckIcon color="#8fe3d3" /> EU CLP &amp; UN GHS aligned</li>
-            <li><CheckIcon color="#8fe3d3" /> From €2,400 per substance</li>
-            <li><CheckIcon color="#8fe3d3" /> Near-boundary repeats free</li>
-          </ul>
+
+          <div className='card' style={{ padding: 24, boxShadow: '0 12px 32px rgba(11,43,38,0.08)' }}>
+            <div
+              style={{
+                fontSize: 12.5,
+                fontWeight: 700,
+                letterSpacing: '0.1em',
+                textTransform: 'uppercase',
+                color: '#54706A',
+              }}
+            >
+              Latest sub-category call
+            </div>
+            <div style={{ marginTop: 14, display: 'flex', gap: 16, alignItems: 'center' }}>
+              <GhsPictogram size={62} />
+              <div>
+                <div style={{ fontSize: 13, color: '#54706A', fontWeight: 600 }}>Sub-category</div>
+                <div style={{ fontSize: 42, fontWeight: 800, lineHeight: 1.05, color: '#B42318' }}>1A</div>
+                <div style={{ fontSize: 14.5, fontWeight: 700, color: '#B42318' }}>Strong sensitiser</div>
+              </div>
+            </div>
+            <dl style={{ margin: '18px 0 0' }}>
+              <div className='kv'>
+                <dt>Test item</dt>
+                <dd style={{ textAlign: 'right' }}>{sample.item}</dd>
+              </div>
+              <div className='kv'>
+                <dt>Sector</dt>
+                <dd>{sample.sector}</dd>
+              </div>
+              <div className='kv'>
+                <dt>log kmax</dt>
+                <dd>{fmtLog(sample.logKmax)}</dd>
+              </div>
+              <div className='kv'>
+                <dt>kmax</dt>
+                <dd>
+                  {sci.mant} × 10<sup>{sci.exp < 0 ? `−${-sci.exp}` : sci.exp}</sup> h<sup>−1</sup>
+                </dd>
+              </div>
+              <div className='kv'>
+                <dt>CLP generic SCL</dt>
+                <dd>0.1%</dd>
+              </div>
+              <div className='kv'>
+                <dt>Turnaround</dt>
+                <dd>Expedited · 7 wd</dd>
+              </div>
+            </dl>
+            <p style={{ fontSize: 13, color: '#54706A', marginTop: 12 }}>
+              Illustrative example — mock data for this prototype.
+            </p>
+          </div>
         </div>
-        <aside className="hero-card" aria-label="Example kDPRA potency call report">
-          <div className="hc-top">
-            <span className="hc-kicker">Latest call · batch K-2417</span>
-            <span className="hc-status">Report issued</span>
-          </div>
-          <div className="hc-sub">Benzisothiazolin-3-one (BIT)</div>
-          <div className="hc-cas">CAS 2634-33-5 · cysteine peptide · 6 time points · triplicate</div>
-          <div className="hc-main">
-            <div>
-              <div className="hc-metric">log k<sub>max</sub> (95% CI)</div>
-              <div className="hc-value">−0.86 <span>± 0.07</span></div>
-            </div>
-            <span className="badge badge-1a">Skin Sens. 1A</span>
-          </div>
-          <DecisionAxis value={-0.86} />
-          <div className="hc-ghs">
-            <Ghs07 size={52} />
-            <div>
-              <strong>GHS07 · Warning</strong><br />
-              H317: May cause allergic skin reaction
-            </div>
-          </div>
-          <div className="hc-scl">
-            EU CLP generic SCL <strong>≥ 0.1%</strong> — mixtures above this level must carry the
-            sensitisation label.
-          </div>
-        </aside>
       </div>
     </section>
   );
 }
 
-function WhySection() {
+/* ------------------------------------------------------------------ */
+/* Why it matters                                                      */
+/* ------------------------------------------------------------------ */
+
+function ProblemSection() {
   const cards = [
     {
-      icon: <DocCheckIcon />,
-      title: "A bare Cat 1 invites questions",
-      body: "Under EU CLP, ECHA expects sub-categorisation wherever the data allow it. Submitting a dossier with an un-sub-categorised sensitiser is the fastest route to a compliance query and a stalled registration.",
+      icon: <IconDoc />,
+      title: 'The label hinges on one decimal',
+      text: 'Under CLP, a 1A call drops the generic concentration limit for H317 to 0.1%, while 1B stays at 1.0%. That single digit decides whether your customers must relabel whole formulation families.',
     },
     {
-      icon: <FlaskIcon />,
-      title: "The only animal-free 1A/1B call",
-      body: "kDPRA is the one in chemico method inside OECD TG 442C that separates strong from moderate sensitisers. No local lymph node assay, no guinea pig maximisation study, no waiver argument to defend.",
+      icon: <IconShield />,
+      title: 'In vivo re-testing is off the table',
+      text: 'You cannot justify a new LLNA just to split 1A from 1B. The kinetic DPRA is the accepted in chemico route: peptide reactivity kinetics, no animals, and a prediction model published in OECD TG 442C.',
     },
     {
-      icon: <PercentIcon />,
-      title: "0.1% vs 1.0% cascades everywhere",
-      body: "The sub-category sets the generic concentration limit, which decides whether the mixtures across your portfolio carry H317. One number moves hundreds of downstream labels and safety data sheets.",
+      icon: <IconClock />,
+      title: 'Deadlines arrive stacked',
+      text: 'CLP notification updates, plant-protection dossier revisions and formulator questionnaires tend to land in the same quarter. A four-day priority tier keeps all of them moving.',
     },
   ];
   return (
-    <section id="service">
-      <div className="wrap">
+    <section id='why' style={{ padding: '64px 0' }}>
+      <div className='wrap'>
         <SectionHead
-          eyebrow="Why the sub-category matters"
-          title="Category 1 was the answer. 1A or 1B is the question."
-          lead="Agrochemical actives, preservatives, fragrance ingredients — once a substance is classified as a sensitiser, the potency sub-category drives concentration limits, labelling and dossier acceptance."
+          eyebrow='Why the sub-category matters'
+          title='Classified Cat 1 is only half the answer'
+          lede='Your substance is already a skin sensitiser. Regulators, formulators and downstream customers now ask the harder question: is it 1A or 1B?'
         />
-        <div className="grid-3">
+        <div className='cards-3'>
           {cards.map((c) => (
-            <div className="card why-card" key={c.title}>
-              <h3><span className="icon-tile">{c.icon}</span>{c.title}</h3>
-              <p>{c.body}</p>
+            <div className='card' key={c.title}>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  width: 42,
+                  height: 42,
+                  borderRadius: 12,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  background: '#E7F2EF',
+                  color: '#0A5D50',
+                }}
+              >
+                {c.icon}
+              </span>
+              <h3 style={{ fontSize: 18, margin: '14px 0 8px' }}>{c.title}</h3>
+              <p style={{ fontSize: 15.5, color: '#3B5A54' }}>{c.text}</p>
             </div>
           ))}
         </div>
@@ -564,29 +362,63 @@ function WhySection() {
   );
 }
 
-function ProcessSection() {
+/* ------------------------------------------------------------------ */
+/* How it works                                                        */
+/* ------------------------------------------------------------------ */
+
+function HowItWorks() {
   const steps = [
-    { when: "Day 0", title: "Scoping call & protocol lock", body: "We confirm solubility, select the vehicle and peptide, and fix the test concentration before anything ships." },
-    { when: "Day 1–2", title: "Test item characterisation", body: "Purity, water content and stability in acetonitrile are verified so your kmax value is defensible." },
-    { when: "Day 3–8", title: "kDPRA run", body: "Cysteine peptide, six incubation time points, triplicate UPLC-UV quantification at 220 nm." },
-    { when: "Day 9–11", title: "Kinetic fit & QC", body: "kmax with 95% CI; calibration R² ≥ 0.99, replicate CV ≤ 15%, positive and negative controls in spec." },
-    { when: "Day 12–15", title: "Sub-category call & pack", body: "Signed 1A/1B statement, IUCLID 7.4 export and an expert memo formatted for your CLP notification." },
+    { n: 1, t: 'Scoping call', d: 'Day 0. We confirm the substance already carries a Cat 1 classification, check solubility in the peptide buffer, and fix the cysteine-only protocol.' },
+    { n: 2, t: 'Characterisation', d: 'Stability and mass-balance checks on your sample, plus a feasibility pre-run so the main study never surprises you.' },
+    { n: 3, t: 'kDPRA run', d: 'Cysteine peptide across five time points from 0.5 to 24 hours, in triplicate, with cinnamaldehyde as the positive control.' },
+    { n: 4, t: 'Kinetic fit & QC', d: 'A mono-exponential fit yields kmax. Every TG 442C acceptance criterion is verified before any number leaves the lab.' },
+    { n: 5, t: 'Call & pack', d: 'You get the 1A/1B call, log kmax, the CLP concentration-limit mapping and a memo formatted for your notification.' },
+  ];
+  const assurances = [
+    'GLP-compliant facility with QA-audited reports',
+    'OECD TG 442C (2023) prediction model, applied as published',
+    'A named study director on every project',
+    'Your data stays yours — no reuse, no reselling',
   ];
   return (
-    <section>
-      <div className="wrap">
+    <section id='service' style={{ padding: '64px 0', background: '#fff', borderTop: '1px solid #DCE6E2', borderBottom: '1px solid #DCE6E2' }}>
+      <div className='wrap'>
         <SectionHead
-          eyebrow="How the service runs"
-          title="Fifteen working days, substance to statement"
-          lead="A single, transparent pipeline — you see every acceptance criterion and every raw chromatogram before the call is signed."
+          eyebrow='The service'
+          title='From sample to sub-category in five steps'
+          lede='One assay, one number, one defensible call. Here is exactly what happens between your sample arriving and the 1A/1B decision landing in your dossier.'
         />
-        <div className="steps">
-          {steps.map((s, i) => (
-            <div className="step" key={s.title}>
-              <div className="step-num">{i + 1}</div>
-              <h3>{s.title}</h3>
-              <p>{s.body}</p>
-              <div className="step-when">{s.when}</div>
+        <div className='steps'>
+          {steps.map((s) => (
+            <div className='card' key={s.n} style={{ padding: 18 }}>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  width: 30,
+                  height: 30,
+                  borderRadius: 9,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  background: '#0B2B26',
+                  color: '#fff',
+                  fontWeight: 700,
+                  fontSize: 14,
+                }}
+              >
+                {s.n}
+              </span>
+              <h3 style={{ fontSize: 16.5, margin: '12px 0 6px' }}>{s.t}</h3>
+              <p style={{ fontSize: 14.5, color: '#3B5A54' }}>{s.d}</p>
+            </div>
+          ))}
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 14, marginTop: 22 }}>
+          {assurances.map((a) => (
+            <div key={a} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', fontSize: 15, color: '#2A4742' }}>
+              <span style={{ color: '#0E7C6B', display: 'inline-flex', marginTop: 2 }}>
+                <IconCheck />
+              </span>
+              {a}
             </div>
           ))}
         </div>
@@ -595,131 +427,172 @@ function ProcessSection() {
   );
 }
 
-function SimulatorSection() {
-  const [logKmax, setLogKmax] = useState(-2.31);
-  const [sel, setSel] = useState<number | null>(3);
-  const call = callOf(logKmax);
-  const margin = Math.abs(logKmax - THRESHOLD);
-  const k = Math.pow(10, logKmax);
-  const exp = Math.floor(Math.log10(k));
-  const man = k / Math.pow(10, exp);
-  const current = sel !== null ? DEMO_SUBSTANCES[sel] : null;
-  const callColor = call === "1A" ? "#7c1414" : "#0a5a50";
+/* ------------------------------------------------------------------ */
+/* Interactive potency caller                                         */
+/* ------------------------------------------------------------------ */
+
+function PotencyTool() {
+  const [logK, setLogK] = useState(-2.6);
+  const call = callOf(logK);
+  const k = kmaxOf(logK);
+  const sci = fmtSci(k);
+  const half = fmtHalfLife(k);
+  const isA = call === '1A';
+  const accent = isA ? '#B42318' : '#0E7C6B';
+  const tint = isA ? '#FCE9E7' : '#E2F1EE';
+  const tintText = isA ? '#8C1D13' : '#0A5D50';
+  const pct = (v: number) => ((v - SCALE_MIN) / (SCALE_MAX - SCALE_MIN)) * 100;
 
   return (
-    <section id="tool">
-      <div className="wrap">
+    <section id='tool' style={{ padding: '64px 0' }}>
+      <div className='wrap'>
         <SectionHead
-          eyebrow="Interactive"
-          title="Call 1A or 1B yourself"
-          lead="Drag log kmax — the peptide-reactivity rate constant the kDPRA measures — and watch the sub-category, hazard labelling and concentration limits update exactly as our reporting pipeline produces them."
+          eyebrow='Interactive · Prediction model'
+          title='See how the 1A/1B call is made'
+          lede='Drag the peptide-reactivity rate constant to see how the kinetic DPRA model maps a log kmax value onto a sub-category, a hazard label and a CLP concentration limit.'
         />
-        <div className="sim">
-          <div className="card sim-controls">
-            <span className="q-label">Pick a substance from a recent batch</span>
-            <div className="chips">
-              {DEMO_SUBSTANCES.map((s, i) => (
+        <div className='split'>
+          <div className='card'>
+            <div style={{ fontWeight: 700, fontSize: 15, color: '#0B2B26' }}>Load a worked example</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+              {PRESETS.map((p) => (
                 <button
-                  key={s.name}
-                  type="button"
-                  className="chip"
-                  aria-pressed={sel === i}
-                  title={s.hint}
-                  onClick={() => {
-                    setSel(i);
-                    setLogKmax(s.logKmax);
-                  }}
+                  key={p.item}
+                  className={Math.abs(p.logKmax - logK) < 0.005 ? 'chip on' : 'chip'}
+                  onClick={() => setLogK(p.logKmax)}
+                  title={`${p.sector} · log kmax ${fmtLog(p.logKmax)}`}
                 >
-                  {s.name}
+                  {p.item}
                 </button>
               ))}
             </div>
-            <div className="slider-block">
-              <div className="slider-head">
-                <label htmlFor="logk-slider">Adjust log k<sub>max</sub></label>
-                <span className="slider-val">{logKmax.toFixed(2)}</span>
-              </div>
-              <input
-                id="logk-slider"
-                type="range"
-                min={-5}
-                max={-0.5}
-                step={0.01}
-                value={logKmax}
-                onChange={(e) => {
-                  setLogKmax(parseFloat(e.target.value));
-                  setSel(null);
+
+            <label
+              htmlFor='logk-slider'
+              style={{ display: 'block', marginTop: 24, fontWeight: 600, fontSize: 15, color: '#0B2B26' }}
+            >
+              log kmax — cysteine peptide reactivity rate constant
+            </label>
+            <div style={{ fontSize: 34, fontWeight: 800, color: '#0B2B26', marginTop: 4 }}>{fmtLog(logK)}</div>
+
+            <div style={{ position: 'relative', height: 48, marginTop: 10 }}>
+              <div
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  right: 0,
+                  top: 24,
+                  height: 10,
+                  borderRadius: 6,
+                  background: `linear-gradient(90deg, #0E7C6B 0%, #0E7C6B ${pct(THRESHOLD)}%, #B42318 ${pct(THRESHOLD)}%, #B42318 100%)`,
+                  opacity: 0.9,
                 }}
               />
-              <div className="slider-ends">
-                <span>−5.0 · slow reactivity</span>
-                <span>−0.5 · fast reactivity</span>
+              <div
+                style={{
+                  position: 'absolute',
+                  left: `${pct(THRESHOLD)}%`,
+                  top: 16,
+                  width: 2,
+                  height: 26,
+                  background: '#0B2B26',
+                  transform: 'translateX(-1px)',
+                }}
+              />
+              <div
+                style={{
+                  position: 'absolute',
+                  left: `${pct(THRESHOLD)}%`,
+                  top: 0,
+                  transform: 'translateX(-50%)',
+                  fontSize: 11.5,
+                  color: '#0B2B26',
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                boundary −2.99
               </div>
+              <div
+                style={{
+                  position: 'absolute',
+                  left: `${pct(logK)}%`,
+                  top: 19,
+                  width: 20,
+                  height: 20,
+                  borderRadius: '50%',
+                  background: '#fff',
+                  border: `3px solid ${accent}`,
+                  transform: 'translateX(-50%)',
+                  boxShadow: '0 1px 4px rgba(11,43,38,0.25)',
+                }}
+              />
             </div>
-            <p className="sim-note">
-              The OECD TG 442C kDPRA prediction model places the 1A/1B decision boundary at
-              log kmax = −2.99. Everything on the right updates live against that boundary.
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, color: '#54706A' }}>
+              <span>1B · moderate reactivity</span>
+              <span>1A · strong reactivity</span>
+            </div>
+
+            <input
+              id='logk-slider'
+              type='range'
+              min={SCALE_MIN}
+              max={SCALE_MAX}
+              step={0.01}
+              value={logK}
+              onChange={(e) => setLogK(parseFloat(e.target.value))}
+              style={{ width: '100%', accentColor: '#0E7C6B', marginTop: 12 }}
+            />
+            <p style={{ fontSize: 14, color: '#54706A', marginTop: 10 }}>
+              Decision boundary: log kmax = −2.99. At or above the boundary the model calls sub-category 1A; below it,
+              1B.
             </p>
           </div>
 
-          <div className="card sim-result">
-            <div className="sr-head">
+          <div className='card' style={{ borderTop: `4px solid ${accent}` }}>
+            <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
+              <GhsPictogram size={64} />
               <div>
-                <div className="sr-sub">{current ? current.name : "Your substance"}</div>
-                <div className="sr-hint">
-                  {current ? current.hint + " · measured in batch K-2417" : "Custom log kmax — paste your own value"}
-                </div>
-              </div>
-              <span className={"badge badge-" + call.toLowerCase()}>Skin Sens. {call}</span>
-            </div>
-
-            <div className={"sr-call sr-call-" + call.toLowerCase()} aria-live="polite">
-              <Ghs07 size={54} />
-              <div>
-                <div className="sr-call-title" style={{ color: callColor }}>Sub-category call</div>
-                <div className="sr-call-big" style={{ color: callColor }}>Skin Sens. {call}</div>
-                <div className="sr-call-desc" style={{ color: callColor }}>
-                  {call === "1A" ? "Strong sensitiser — GHS07 · Warning · H317" : "Moderate sensitiser — GHS07 · Warning · H317"}
+                <div style={{ fontSize: 13, color: '#54706A', fontWeight: 600 }}>Predicted sub-category</div>
+                <div style={{ fontSize: 46, fontWeight: 800, lineHeight: 1.05, color: accent }}>{call}</div>
+                <div style={{ fontSize: 15, fontWeight: 700, color: accent }}>
+                  {isA ? 'Strong sensitiser' : 'Moderate sensitiser'}
                 </div>
               </div>
             </div>
-
-            <p className="sr-report">
-              Reported as <strong>Skin Sens. {call}, H317</strong> under EU CLP and UN GHS rev. 10.
-            </p>
-
-            <dl className="facts">
-              <div className="fact">
-                <dt>log k<sub>max</sub></dt>
-                <dd>{logKmax.toFixed(2)}{current ? "" : ""}</dd>
+            <dl style={{ margin: '18px 0 0' }}>
+              <div className='kv'>
+                <dt>log kmax</dt>
+                <dd>{fmtLog(logK)}</dd>
               </div>
-              <div className="fact">
-                <dt>k<sub>max</sub> (L·mol⁻¹·min⁻¹)</dt>
-                <dd>{man.toFixed(1)} × 10<sup>−{Math.abs(exp)}</sup></dd>
+              <div className='kv'>
+                <dt>kmax</dt>
+                <dd>
+                  {sci.mant} × 10<sup>{sci.exp < 0 ? `−${-sci.exp}` : sci.exp}</sup> h<sup>−1</sup>
+                </dd>
               </div>
-              <div className="fact">
-                <dt>EU CLP generic SCL</dt>
+              <div className='kv'>
+                <dt>Peptide depletion half-time</dt>
+                <dd>{half}</dd>
+              </div>
+              <div className='kv'>
+                <dt>Hazard statement</dt>
+                <dd>H317 · Warning</dd>
+              </div>
+              <div className='kv'>
+                <dt>CLP generic concentration limit</dt>
                 <dd>{sclOf(call)}</dd>
               </div>
-              <div className="fact">
-                <dt>Mixture label trigger</dt>
-                <dd>{call === "1A" ? "H317 at ≥ 0.1%" : "H317 at ≥ 1.0%"}</dd>
-              </div>
             </dl>
-
-            <div className={margin < 0.3 ? "margin-note margin-warn" : "margin-note margin-ok"}>
-              {margin < 0.3
-                ? `Only ${margin.toFixed(2)} log units from the −2.99 boundary. Our standard practice: a confirmatory repeat run, free of charge, before we sign the call.`
-                : `${margin.toFixed(2)} log units clear of the −2.99 boundary — a robust, defensible call.`}
+            <div style={{ marginTop: 16, background: tint, borderRadius: 12, padding: '12px 14px', fontSize: 14.5, color: tintText }}>
+              {isA
+                ? 'H317 must appear on mixtures containing ≥ 0.1% of this substance — check your customers’ formulations and safety data sheets.'
+                : 'H317 is triggered in mixtures at ≥ 1.0% of this substance — most downstream formulations stay below the limit.'}
             </div>
-
-            <div className="chart-wrap">
-              <DepletionChart logKmax={logKmax} />
-              <div className="legend">
-                <span><span className="swatch" style={{ background: "#0e7569" }} />Your substance (k from log kmax {logKmax.toFixed(2)})</span>
-                <span><span className="swatch" style={{ background: "#8aa39e" }} />Boundary substance (log kmax −2.99)</span>
-              </div>
-            </div>
+            <p style={{ fontSize: 13.5, color: '#54706A', marginTop: 14 }}>
+              Indicative output of the published prediction model. Regulatory use requires the full GLP study with TG
+              442C acceptance criteria.
+            </p>
           </div>
         </div>
       </div>
@@ -727,336 +600,333 @@ function SimulatorSection() {
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* Results log                                                         */
+/* ------------------------------------------------------------------ */
+
 function ResultsSection() {
-  const [seg, setSeg] = useState("All");
-  const rows = RESULTS.filter((r) => seg === "All" || r.segment === seg);
+  const [filter, setFilter] = useState<'all' | Call>('all');
+  const rows = STUDIES.filter((s) => filter === 'all' || s.call === filter);
   return (
-    <section id="results">
-      <div className="wrap">
+    <section id='results' style={{ padding: '64px 0', background: '#fff', borderTop: '1px solid #DCE6E2', borderBottom: '1px solid #DCE6E2' }}>
+      <div className='wrap'>
         <SectionHead
-          eyebrow="Batch K-2417"
-          title="What a delivered call sheet looks like"
-          lead="Every substance gets a log kmax with its 95% confidence interval, the sub-category call, the resulting EU concentration limit, and the margin to the decision boundary."
+          eyebrow='Delivery record'
+          title='What a results pack looks like'
+          lede='Every call ships with the kinetic fit, the acceptance criteria and the concentration-limit mapping your regulatory team needs. Filter the mock delivery log below.'
         />
-        <div className="filters" role="group" aria-label="Filter results by segment">
-          {["All", ...SEGMENTS].map((s) => (
-            <button key={s} type="button" className="chip" aria-pressed={seg === s} onClick={() => setSeg(s)}>
-              {s}
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
+          {(['all', '1A', '1B'] as const).map((f) => (
+            <button
+              key={f}
+              className={filter === f ? 'chip on' : 'chip'}
+              onClick={() => setFilter(f)}
+              aria-pressed={filter === f}
+            >
+              {f === 'all'
+                ? `All studies (${STUDIES.length})`
+                : `Sub-category ${f} (${STUDIES.filter((s) => s.call === f).length})`}
             </button>
           ))}
         </div>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Substance</th>
-                <th scope="col">Segment</th>
-                <th scope="col">log kmax (95% CI)</th>
-                <th scope="col">Sub-category</th>
-                <th scope="col">EU SCL</th>
-                <th scope="col">Margin</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => {
-                const call = callOf(r.logKmax);
-                const margin = Math.abs(r.logKmax - THRESHOLD);
-                return (
-                  <tr key={r.name}>
-                    <td>
-                      <span className="sub-name">{r.name}</span>
-                      <span className="sub-cas">{r.cas}</span>
-                    </td>
-                    <td>{r.segment}</td>
-                    <td>
-                      {r.logKmax.toFixed(2)} <span className="ci">± {r.ci.toFixed(2)}</span>
-                      {margin < 0.3 && <span className="flag">near boundary — repeated</span>}
-                    </td>
-                    <td><span className={"badge badge-" + call.toLowerCase()}>Skin Sens. {call}</span></td>
-                    <td>{sclOf(call)}</td>
-                    <td>{margin.toFixed(2)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <div className='card' style={{ padding: 0, overflow: 'hidden' }}>
+          <div style={{ overflowX: 'auto' }}>
+            <table className='data' style={{ minWidth: 760 }}>
+              <thead>
+                <tr>
+                  <th>Study</th>
+                  <th>Test item</th>
+                  <th>Sector</th>
+                  <th>log kmax</th>
+                  <th>kmax (h<sup>−1</sup>)</th>
+                  <th>Sub-category</th>
+                  <th>Turnaround</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((s) => {
+                  const sci = fmtSci(kmaxOf(s.logKmax));
+                  return (
+                    <tr key={s.id}>
+                      <td style={{ whiteSpace: 'nowrap', color: '#54706A' }}>{s.id}</td>
+                      <td style={{ fontWeight: 600, color: '#0B2B26' }}>{s.item}</td>
+                      <td>{s.sector}</td>
+                      <td>{fmtLog(s.logKmax)}</td>
+                      <td>
+                        {sci.mant} × 10<sup>{sci.exp < 0 ? `−${-sci.exp}` : sci.exp}</sup>
+                      </td>
+                      <td>
+                        <span className={s.call === '1A' ? 'badge badge-1a' : 'badge badge-1b'}>{s.call}</span>
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        {s.tier} · {s.days} wd
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
-        <p className="table-note">
-          Illustrative prototype data, not measured results. Margins are given in log units from the
-          −2.99 decision boundary; anything under 0.30 triggers a free confirmatory repeat.
+        <p style={{ fontSize: 14, color: '#54706A', marginTop: 12 }}>
+          Mock delivery log for demonstration. wd = working days.
         </p>
       </div>
     </section>
   );
 }
 
-const TURNAROUND = [
-  { id: "standard", label: "Standard", days: "15 working days", mult: 1, note: "base price" },
-  { id: "expedited", label: "Expedited", days: "7 working days", mult: 1.35, note: "+35%" },
-  { id: "priority", label: "Priority", days: "3 working days", mult: 1.9, note: "+90%" },
-];
+/* ------------------------------------------------------------------ */
+/* Quote builder                                                       */
+/* ------------------------------------------------------------------ */
 
-const ADDONS = [
-  { id: "iuclid", label: "IUCLID 7.4 dossier section", sub: "per substance", price: 600, per: "substance" as const },
-  { id: "readacross", label: "Read-across justification memo", sub: "per project", price: 900, per: "project" as const },
-  { id: "statement", label: "Signed expert statement for ECHA", sub: "per project", price: 750, per: "project" as const },
-];
+function QuoteBuilder({ onQuote }: { onQuote: (msg: string) => void }) {
+  const [count, setCount] = useState(3);
+  const [tierId, setTierId] = useState('standard');
+  const [addons, setAddons] = useState<string[]>(['memo']);
 
-function QuoteSection({ onRequestQuote }: { onRequestQuote: (brief: string) => void }) {
-  const [count, setCount] = useState(4);
-  const [ta, setTa] = useState("expedited");
-  const [addons, setAddons] = useState<string[]>(["iuclid"]);
-
-  const chosenTa = TURNAROUND.find((t) => t.id === ta) || TURNAROUND[0];
-  const disc = count >= 6 ? 0.85 : count >= 3 ? 0.9 : 1;
-  const perSub = 2400 * chosenTa.mult * disc;
-  const subTotal = perSub * count;
-  const chosenAddons = ADDONS.filter((a) => addons.includes(a.id));
-  const addonTotal = chosenAddons.reduce((s, a) => s + (a.per === "substance" ? a.price * count : a.price), 0);
-  const total = subTotal + addonTotal;
+  const tier = TIERS.find((t) => t.id === tierId) ?? TIERS[0];
+  const disc = count <= 2 ? 0 : count <= 5 ? 0.1 : count <= 10 ? 0.18 : 0.25;
+  const per = BASE_PRICE * (1 - disc);
+  const base = per * count;
+  const surcharge = base * (tier.mult - 1);
+  const chosen = ADDONS.filter((a) => addons.includes(a.id));
+  const addonTotal = chosen.reduce((s, a) => s + a.price, 0);
+  const total = base + surcharge + addonTotal;
 
   const toggleAddon = (id: string) =>
-    setAddons((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    setAddons((a) => (a.includes(id) ? a.filter((x) => x !== id) : [...a, id]));
 
-  const requestQuote = () => {
-    const addonTxt = chosenAddons.map((a) => a.label).join(", ");
-    onRequestQuote(
-      `Quote request — ${count} substance(s), ${chosenTa.label} turnaround (${chosenTa.days})` +
-        (addonTxt ? `, add-ons: ${addonTxt}` : "") +
-        `. Indicative total ${eur.format(total)}.`
+  const request = () => {
+    const addonText = chosen.length ? ` Add-ons: ${chosen.map((a) => a.label).join('; ')}.` : '';
+    onQuote(
+      `We need 1A/1B sub-category calls for ${count} substance${count > 1 ? 's' : ''}, ${tier.label} turnaround (${tier.detail}).${addonText} Indicative estimate from your prototype: ${eur(total)}.`
     );
-    document.getElementById("contact")?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   return (
-    <section id="quote">
-      <div className="wrap">
+    <section id='quote' style={{ padding: '64px 0' }}>
+      <div className='wrap'>
         <SectionHead
-          eyebrow="Indicative pricing"
-          title="Build your batch"
-          lead="Fixed per-substance pricing with volume discounts. A firm quote is issued after the scoping call — once we have confirmed solubility, nothing changes mid-study."
+          eyebrow='Scope & pricing'
+          title='Build an indicative quote'
+          lede='Pick how many already-classified sensitisers need calling, choose a turnaround tier, and add the regulatory extras your dossier needs.'
         />
-        <div className="quote">
-          <div className="card quote-config">
-            <div className="qblock">
-              <span className="q-label">How many substances?</span>
-              <div className="stepper">
-                <button type="button" aria-label="Remove one substance" onClick={() => setCount((c) => Math.max(1, c - 1))} disabled={count <= 1}>−</button>
-                <span className="stepper-val" aria-live="polite">{count}</span>
-                <button type="button" aria-label="Add one substance" onClick={() => setCount((c) => Math.min(24, c + 1))} disabled={count >= 24}>+</button>
-                <span className="stepper-hint">substances · 2 g of each, plus purity certificate</span>
+        <div className='split'>
+          <div className='card'>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <div>
+                <div style={{ fontWeight: 700, color: '#0B2B26', fontSize: 16 }}>Substances needing a call</div>
+                <div style={{ fontSize: 14, color: '#54706A' }}>Volume discounts from 3 substances</div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <button className='chip' aria-label='Remove one substance' onClick={() => setCount((c) => Math.max(1, c - 1))} disabled={count <= 1}>
+                  −
+                </button>
+                <span style={{ fontSize: 22, fontWeight: 800, color: '#0B2B26', minWidth: 28, textAlign: 'center' }}>{count}</span>
+                <button className='chip' aria-label='Add one substance' onClick={() => setCount((c) => Math.min(24, c + 1))} disabled={count >= 24}>
+                  +
+                </button>
               </div>
             </div>
 
-            <div className="qblock">
-              <span className="q-label" id="ta-label">Turnaround</span>
-              <div className="ta-grid" role="group" aria-labelledby="ta-label">
-                {TURNAROUND.map((t) => (
-                  <button key={t.id} type="button" className="ta-opt" aria-pressed={ta === t.id} onClick={() => setTa(t.id)}>
-                    <strong>{t.label}</strong>
-                    <span>{t.days}</span>
-                    <em>{t.note}</em>
-                  </button>
+            <fieldset style={{ border: 'none', padding: 0, margin: '24px 0 0' }}>
+              <legend style={{ fontWeight: 700, color: '#0B2B26', fontSize: 16, padding: 0 }}>Turnaround tier</legend>
+              <div style={{ display: 'grid', gap: 8, marginTop: 10 }}>
+                {TIERS.map((t) => (
+                  <label
+                    key={t.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      padding: '10px 12px',
+                      border: `1px solid ${tierId === t.id ? '#0E7C6B' : '#DCE6E2'}`,
+                      borderRadius: 10,
+                      background: tierId === t.id ? '#E7F2EF' : '#fff',
+                      cursor: 'pointer',
+                      fontSize: 15,
+                    }}
+                  >
+                    <input type='radio' name='tier' value={t.id} checked={tierId === t.id} onChange={() => setTierId(t.id)} />
+                    <span style={{ fontWeight: 600, color: '#0B2B26' }}>{t.label}</span>
+                    <span style={{ color: '#54706A' }}>{t.detail}</span>
+                    {t.mult > 1 && (
+                      <span style={{ marginLeft: 'auto', fontWeight: 700, color: '#0A5D50' }}>×{t.mult}</span>
+                    )}
+                  </label>
                 ))}
               </div>
-            </div>
+            </fieldset>
 
-            <div className="qblock">
-              <span className="q-label">Add-ons</span>
-              {ADDONS.map((a) => (
-                <div className="addon" key={a.id}>
-                  <input type="checkbox" id={a.id} checked={addons.includes(a.id)} onChange={() => toggleAddon(a.id)} />
-                  <label htmlFor={a.id}>
-                    {a.label}
-                    <span className="addon-sub">{a.sub}</span>
+            <fieldset style={{ border: 'none', padding: 0, margin: '24px 0 0' }}>
+              <legend style={{ fontWeight: 700, color: '#0B2B26', fontSize: 16, padding: 0 }}>Add-ons</legend>
+              <div style={{ display: 'grid', gap: 10, marginTop: 10 }}>
+                {ADDONS.map((a) => (
+                  <label key={a.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, fontSize: 15, cursor: 'pointer' }}>
+                    <input type='checkbox' checked={addons.includes(a.id)} onChange={() => toggleAddon(a.id)} style={{ marginTop: 4 }} />
+                    <span>
+                      {a.label} <span style={{ color: '#54706A' }}>+{eur(a.price)}</span>
+                    </span>
                   </label>
-                  <span className="addon-price">{eur.format(a.price)}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="card quote-summary">
-            <div className="qs-title">Indicative total</div>
-            <div className="qs-line">
-              <span>Substances × rate</span>
-              <strong>{count} × {eur.format(perSub)}</strong>
-            </div>
-            <div className="qs-line">
-              <span>Volume discount</span>
-              <strong>{disc < 1 ? `−${Math.round((1 - disc) * 100)}%` : "—"}</strong>
-            </div>
-            <div className="qs-line">
-              <span>Turnaround</span>
-              <strong>{chosenTa.label} ({chosenTa.days})</strong>
-            </div>
-            {chosenAddons.map((a) => (
-              <div className="qs-line" key={a.id}>
-                <span>{a.label}</span>
-                <strong>{eur.format(a.per === "substance" ? a.price * count : a.price)}</strong>
+                ))}
               </div>
-            ))}
-            <div className="qs-total">
-              <span>Total</span>
-              <span className="amt">{eur.format(total)}</span>
-            </div>
-            <div className="qs-days"><ClockIcon /> Report pack delivered in {chosenTa.days}</div>
-            <ul className="qs-inc">
-              <li><CheckIcon size={14} /> GLP report with raw chromatograms</li>
-              <li><CheckIcon size={14} /> Signed 1A/1B sub-category statement</li>
-              <li><CheckIcon size={14} /> Free repeat within 0.30 log units of the boundary</li>
-              <li><CheckIcon size={14} /> 30-min review call with the study director</li>
-            </ul>
-            <button type="button" className="btn btn-primary qs-cta" onClick={requestQuote} data-cta="request-quote">
-              Request this quote
-            </button>
-            <p className="qs-note">Indicative pricing for planning only. A fixed quote follows the scoping call.</p>
+            </fieldset>
           </div>
-        </div>
-      </div>
-    </section>
-  );
-}
 
-function FaqSection() {
-  const [open, setOpen] = useState<number | null>(0);
-  const items = [
-    {
-      q: "Is kDPRA accepted by regulators?",
-      a: "The kinetic protocol is part of OECD TG 442C (2023 update) and is used under EU CLP and UN GHS to sub-categorise skin sensitisers. We deliver GLP-compliant reports with IUCLID-formatted summaries, ready to drop into your notification or registration dossier.",
-    },
-    {
-      q: "Our substance is poorly soluble — can you still test it?",
-      a: "We screen vehicles (acetonitrile, water/acetonitrile, isopropanol) during characterisation on day one. If no vehicle keeps the test item in solution at the required concentration, we tell you before you pay and propose an alternative weight-of-evidence route instead.",
-    },
-    {
-      q: "How close to the boundary is too close?",
-      a: "Within 0.30 log units of −2.99 we flag the call as near-boundary and repeat the run free of charge. If the repeat confirms the result, both runs are reported with a combined confidence interval; if not, we report the more conservative call.",
-    },
-    {
-      q: "What do you need from us to start?",
-      a: "Two grams of test item, a purity certificate, and your existing Category 1 data package for context. That is enough to lock a protocol on the scoping call and start the clock the same day.",
-    },
-    {
-      q: "Do you handle UVCBs and multi-constituent substances?",
-      a: "Yes. We run them with constituent-weighted interpretation and state the limitation explicitly in the report, so reviewers see exactly how the call was derived.",
-    },
-  ];
-  return (
-    <section id="faq">
-      <div className="wrap">
-        <SectionHead eyebrow="Questions" title="What sponsors usually ask first" />
-        <div className="faq">
-          {items.map((item, i) => (
-            <div className="faq-item" key={item.q}>
-              <button type="button" className="faq-q" aria-expanded={open === i} onClick={() => setOpen(open === i ? null : i)}>
-                <span>{item.q}</span>
-                <ChevronIcon />
-              </button>
-              {open === i && (
-                <div className="faq-a">
-                  <p>{item.a}</p>
+          <div className='card' style={{ display: 'flex', flexDirection: 'column', background: '#0B2B26', borderColor: '#0B2B26', color: '#E8F1EF' }}>
+            <div style={{ fontSize: 12.5, fontWeight: 700, letterSpacing: '0.1em', textTransform: 'uppercase', color: '#8FD0C4' }}>
+              Indicative estimate
+            </div>
+            <dl style={{ margin: '18px 0 0', flex: 1 }}>
+              <div className='kv kv-dark'>
+                <dt>{count} × kDPRA sub-category call</dt>
+                <dd>{eur(per)} each</dd>
+              </div>
+              {disc > 0 && (
+                <div className='kv kv-dark'>
+                  <dt>Volume discount</dt>
+                  <dd>−{Math.round(disc * 100)}%</dd>
                 </div>
               )}
+              {surcharge > 0 && (
+                <div className='kv kv-dark'>
+                  <dt>{tier.label} turnaround</dt>
+                  <dd>+{eur(surcharge)}</dd>
+                </div>
+              )}
+              {chosen.map((a) => (
+                <div className='kv kv-dark' key={a.id}>
+                  <dt>{a.label}</dt>
+                  <dd>+{eur(a.price)}</dd>
+                </div>
+              ))}
+            </dl>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'baseline',
+                gap: 12,
+                borderTop: '1px solid rgba(255,255,255,0.2)',
+                paddingTop: 14,
+                marginTop: 8,
+              }}
+            >
+              <span style={{ fontSize: 15, fontWeight: 600 }}>Total</span>
+              <span style={{ fontSize: 30, fontWeight: 800, color: '#fff' }}>{eur(total)}</span>
             </div>
-          ))}
+            <button className='btn btn-primary' onClick={request} style={{ marginTop: 16, width: '100%' }}>
+              Request this quote
+            </button>
+            <p style={{ fontSize: 13.5, color: '#9DBBB4', marginTop: 12 }}>
+              Estimate only. The firm quote follows a free solubility and feasibility check on your samples.
+            </p>
+          </div>
         </div>
       </div>
     </section>
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* Contact                                                             */
+/* ------------------------------------------------------------------ */
+
 function ContactSection({ prefill }: { prefill: string }) {
-  const [email, setEmail] = useState("");
-  const [company, setCompany] = useState("");
-  const [segment, setSegment] = useState("Crop protection");
-  const [message, setMessage] = useState("");
+  const [form, setForm] = useState({ name: '', company: '', email: '', message: '' });
   const [sent, setSent] = useState(false);
-  const [error, setError] = useState("");
 
   useEffect(() => {
-    if (prefill) {
-      setMessage(prefill);
-      setSent(false);
-    }
+    if (prefill) setForm((f) => ({ ...f, message: prefill }));
   }, [prefill]);
+
+  const update =
+    (key: 'name' | 'company' | 'email' | 'message') =>
+    (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+      setForm((f) => ({ ...f, [key]: e.target.value }));
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-      setError("Please enter a valid work email so the study director can reply.");
-      return;
-    }
-    setError("");
     setSent(true);
   };
 
   return (
-    <section id="contact">
-      <div className="wrap">
-        <div className="contact-card">
-          <div>
-            <p className="eyebrow">Next step</p>
-            <h2>Send us your Category 1 list.</h2>
-            <p className="contact-lead">
-              Paste your substances into the brief — or just tell us how many. A study director
-              replies within one working day with a per-substance plan, solubility risks flagged,
-              and a fixed quote.
-            </p>
-            <div className="contact-meta">
-              <span><CheckIcon color="#8fe3d3" size={14} /> GLP facility · Cork, Ireland</span>
-              <span><CheckIcon color="#8fe3d3" size={14} /> subcat@kdpra-labs.example</span>
-              <span><CheckIcon color="#8fe3d3" size={14} /> Reply within 1 working day</span>
-            </div>
-          </div>
-          <div>
+    <section id='contact' style={{ padding: '64px 0', background: '#fff', borderTop: '1px solid #DCE6E2' }}>
+      <div className='wrap'>
+        <SectionHead
+          eyebrow='Get started'
+          title='Book your scoping call'
+          lede='Tell us what already carries a Cat 1 classification and when you need the sub-category call. A study director replies within one working day.'
+        />
+        <div className='split'>
+          <div className='card'>
             {sent ? (
-              <div className="form-success" role="status">
-                <h3>
-                  <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                    <circle cx="12" cy="12" r="10" fill="none" stroke="#8fe3d3" strokeWidth="2" />
-                    <path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="#8fe3d3" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                  Brief received — thank you.
-                </h3>
-                <p>
-                  A study director will reply to {email} within one working day with a per-substance
-                  plan and a fixed quote. Nothing is sent anywhere in this prototype — the brief stays
-                  in your browser.
-                </p>
-                <button type="button" className="btn btn-ghost" style={{ marginTop: 18 }} onClick={() => setSent(false)}>
-                  Send another brief
-                </button>
+              <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>
+                <span style={{ color: '#0E7C6B', display: 'inline-flex' }}>
+                  <IconCheck />
+                </span>
+                <div>
+                  <h3 style={{ fontSize: 20 }}>Request captured</h3>
+                  <p style={{ marginTop: 8, fontSize: 15.5, color: '#3B5A54' }}>
+                    This prototype does not transmit data. In the live service, your request goes straight to a study
+                    director, who replies within one working day with a feasibility slot and a firm quote.
+                  </p>
+                </div>
               </div>
             ) : (
-              <form className="form-grid" onSubmit={submit} noValidate>
-                <div className="field">
-                  <label htmlFor="c-email">Work email</label>
-                  <input id="c-email" type="email" value={email} placeholder="name@company.com" onChange={(e) => setEmail(e.target.value)} />
+              <form onSubmit={submit} style={{ display: 'grid', gap: 16 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 16 }}>
+                  <div className='field'>
+                    <label htmlFor='f-name'>Name</label>
+                    <input id='f-name' required value={form.name} onChange={update('name')} placeholder='Dr. Elena Marsh' />
+                  </div>
+                  <div className='field'>
+                    <label htmlFor='f-company'>Company</label>
+                    <input id='f-company' required value={form.company} onChange={update('company')} placeholder='Regulatory affairs, agriscience' />
+                  </div>
                 </div>
-                <div className="field">
-                  <label htmlFor="c-company">Company</label>
-                  <input id="c-company" type="text" value={company} placeholder="e.g. Corteva Agriscience" onChange={(e) => setCompany(e.target.value)} />
+                <div className='field'>
+                  <label htmlFor='f-email'>Work email</label>
+                  <input id='f-email' type='email' required value={form.email} onChange={update('email')} placeholder='elena.marsh@company.com' />
                 </div>
-                <div className="field">
-                  <label htmlFor="c-segment">Primary segment</label>
-                  <select id="c-segment" value={segment} onChange={(e) => setSegment(e.target.value)}>
-                    <option>Crop protection</option>
-                    <option>Fragrance &amp; flavours</option>
-                    <option>Industrial &amp; specialty chemicals</option>
-                    <option>Regulatory consultancy</option>
-                  </select>
+                <div className='field'>
+                  <label htmlFor='f-msg'>What needs a sub-category call?</label>
+                  <textarea
+                    id='f-msg'
+                    required
+                    rows={5}
+                    value={form.message}
+                    onChange={update('message')}
+                    placeholder='Substance, current classification, and the deadline driving it…'
+                  />
                 </div>
-                <div className="field">
-                  <label htmlFor="c-msg">Brief</label>
-                  <textarea id="c-msg" value={message} placeholder="Substance names, CAS numbers, target dates…" onChange={(e) => setMessage(e.target.value)} />
-                </div>
-                {error && <p className="form-error" role="alert">{error}</p>}
-                <button type="submit" className="btn btn-accent" data-cta="send-brief">
-                  Book a 20-min scoping call
+                <button type='submit' className='btn btn-primary' data-cta='contact-submit'>
+                  Send request to a study director
                 </button>
+                <p style={{ fontSize: 13.5, color: '#54706A' }}>Prototype only — nothing is sent or stored.</p>
               </form>
             )}
+          </div>
+          <div className='card' style={{ background: '#F0F6F4' }}>
+            <h3 style={{ fontSize: 19 }}>What happens next</h3>
+            <ol style={{ margin: '16px 0 0', paddingLeft: 20, display: 'grid', gap: 12, fontSize: 15.5, color: '#2A4742' }}>
+              <li>
+                <strong>Free feasibility check</strong> — solubility and stability on your samples, results within 48
+                hours.
+              </li>
+              <li>
+                <strong>Slot confirmed</strong> — your substances enter the next kDPRA run in the tier you chose.
+              </li>
+              <li>
+                <strong>Call delivered</strong> — 1A/1B call, kinetic fit, acceptance criteria and the CLP limit
+                mapping.
+              </li>
+            </ol>
+            <div style={{ marginTop: 20, paddingTop: 16, borderTop: '1px solid #DCE6E2', fontSize: 14.5, color: '#54706A' }}>
+              Typical clients: regulatory affairs and product safety teams in crop protection, fragrance houses and
+              specialty chemicals.
+            </div>
           </div>
         </div>
       </div>
@@ -1064,34 +934,119 @@ function ContactSection({ prefill }: { prefill: string }) {
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* Footer                                                              */
+/* ------------------------------------------------------------------ */
+
 function Footer() {
   return (
-    <footer className="site-footer">
-      <div className="wrap footer-inner">
-        <span>kDPRA Sub-Category Service — Kinetic Peptide Assays Ltd.</span>
-        <span>Illustrative data throughout · OECD TG 442C (2023) · EU CLP 1272/2008 · UN GHS rev. 10</span>
+    <footer style={{ borderTop: '1px solid #DCE6E2', background: '#fff' }}>
+      <div
+        className='wrap'
+        style={{
+          padding: '28px 20px',
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: 12,
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          fontSize: 14,
+          color: '#54706A',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <Logo />
+          <span>kDPRA Sub-Category Service — interactive prototype</span>
+        </div>
+        <span>All study data is illustrative mock data, not real test items or results.</span>
       </div>
     </footer>
   );
 }
 
-/* ------------------------------- app ------------------------------- */
+/* ------------------------------------------------------------------ */
+/* Styles                                                              */
+/* ------------------------------------------------------------------ */
+
+const css = `
+:root { --ink:#0B2B26; --body:#2A4742; --muted:#54706A; --line:#DCE6E2; --teal:#0E7C6B; --teal-dark:#0A5D50; --red:#B42318; --bg:#F4F7F6; }
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin:0; background:var(--bg); color:var(--body); font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif; font-size:16px; line-height:1.6; -webkit-font-smoothing:antialiased; }
+h1,h2,h3 { color:var(--ink); line-height:1.18; margin:0; font-weight:700; letter-spacing:-0.015em; }
+p { margin:0; }
+a { color:var(--teal-dark); }
+.wrap { max-width:1100px; margin:0 auto; padding-left:20px; padding-right:20px; }
+section { scroll-margin-top:86px; }
+.eyebrow { font-size:12.5px; font-weight:700; letter-spacing:0.12em; text-transform:uppercase; color:var(--teal); }
+.card { background:#fff; border:1px solid var(--line); border-radius:16px; padding:22px; }
+.btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; font:inherit; font-weight:600; font-size:16px; border-radius:10px; padding:12px 20px; cursor:pointer; border:1px solid transparent; text-decoration:none; transition:background .15s ease, border-color .15s ease; }
+.btn-primary { background:var(--teal); color:#fff; }
+.btn-primary:hover { background:var(--teal-dark); }
+.btn-ghost { background:transparent; color:var(--teal-dark); border-color:var(--teal); }
+.btn-ghost:hover { background:#E7F2EF; }
+.btn-sm { padding:8px 14px; font-size:14.5px; border-radius:9px; }
+.chip { font:inherit; font-size:13.5px; font-weight:600; padding:7px 12px; border-radius:999px; border:1px solid var(--line); background:#fff; color:var(--body); cursor:pointer; transition:all .15s ease; }
+.chip:hover { border-color:var(--teal); color:var(--teal-dark); }
+.chip.on { background:var(--teal); border-color:var(--teal); color:#fff; }
+.chip:disabled { opacity:.45; cursor:default; }
+.nav-links a { font-size:15px; font-weight:600; color:var(--body); text-decoration:none; }
+.nav-links a:hover { color:var(--teal-dark); }
+.hero-grid { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(300px,0.9fr); gap:44px; align-items:center; }
+.split { display:grid; grid-template-columns:minmax(0,1fr) minmax(300px,1fr); gap:24px; align-items:stretch; }
+.cards-3 { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:18px; }
+.steps { display:grid; grid-template-columns:repeat(auto-fit,minmax(185px,1fr)); gap:14px; }
+.kv { display:flex; justify-content:space-between; gap:16px; padding:9px 0; border-bottom:1px dashed var(--line); font-size:15px; }
+.kv:last-of-type { border-bottom:none; }
+.kv dt { color:var(--muted); }
+.kv dd { margin:0; font-weight:600; color:var(--ink); text-align:right; }
+.kv-dark { border-bottom-color:rgba(255,255,255,0.16); }
+.kv-dark dt { color:#9DBBB4; }
+.kv-dark dd { color:#F2F8F6; }
+table.data { width:100%; border-collapse:collapse; font-size:15px; }
+table.data th { text-align:left; font-size:12.5px; letter-spacing:0.06em; text-transform:uppercase; color:var(--muted); padding:12px; border-bottom:2px solid var(--line); white-space:nowrap; }
+table.data td { padding:12px; border-bottom:1px solid var(--line); vertical-align:top; }
+table.data tr:last-child td { border-bottom:none; }
+.badge { display:inline-block; font-size:13px; font-weight:700; padding:3px 10px; border-radius:999px; }
+.badge-1a { background:#FCE9E7; color:var(--red); }
+.badge-1b { background:#E2F1EE; color:var(--teal-dark); }
+.field { display:flex; flex-direction:column; gap:6px; }
+.field label { font-size:14px; font-weight:600; color:var(--ink); }
+.field input, .field textarea { font:inherit; font-size:15.5px; padding:10px 12px; border:1px solid var(--line); border-radius:9px; background:#fff; color:var(--body); width:100%; }
+.field input:focus, .field textarea:focus { outline:2px solid var(--teal); outline-offset:1px; border-color:var(--teal); }
+@media (max-width:920px) { .hero-grid, .split { grid-template-columns:1fr; } }
+@media (max-width:719px) { .nav-links { display:none; } }
+`;
+
+/* ------------------------------------------------------------------ */
+/* App                                                                 */
+/* ------------------------------------------------------------------ */
 
 export default function App() {
-  const [brief, setBrief] = useState("");
+  const [prefill, setPrefill] = useState('');
+
+  const goContact = () => {
+    const el = document.getElementById('contact');
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   return (
     <>
       <style>{css}</style>
       <Header />
       <main>
-        <Hero />
-        <WhySection />
-        <ProcessSection />
-        <SimulatorSection />
+        <Hero onCta={goContact} />
+        <ProblemSection />
+        <HowItWorks />
+        <PotencyTool />
         <ResultsSection />
-        <QuoteSection onRequestQuote={setBrief} />
-        <FaqSection />
-        <ContactSection prefill={brief} />
+        <QuoteBuilder
+          onQuote={(msg) => {
+            setPrefill(msg);
+            goContact();
+          }}
+        />
+        <ContactSection prefill={prefill} />
       </main>
       <Footer />
     </>
